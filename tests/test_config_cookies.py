@@ -1,0 +1,123 @@
+"""Tests for configuration persistence and cookie utilities."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from easypixiv.config import ConfigStore
+from easypixiv.cookies import (
+    filter_valid_cookies,
+    has_session_cookie,
+    is_cookie_expired,
+    is_pixiv_cookie,
+    sanitize_browser_cookies,
+    to_cookie_header,
+    to_playwright_cookies,
+)
+from easypixiv.models import AppConfig, SelectorConfig
+
+
+def test_cookie_helpers_filter_and_format():
+    now = 1_700_000_000.0
+    cookies = [
+        {
+            "name": "PHPSESSID",
+            "value": "abc_123",
+            "domain": ".pixiv.net",
+            "path": "/",
+            "expires": now + 3600,
+            "httpOnly": True,
+            "secure": True,
+            "sameSite": "Lax",
+            "extraCdpKey": "drop_me",
+        },
+        {
+            "name": "expired_cookie",
+            "value": "old",
+            "domain": ".pixiv.net",
+            "expires": now - 10,
+        },
+        {
+            "name": "other_site",
+            "value": "nope",
+            "domain": ".example.com",
+            "expires": now + 3600,
+        },
+        {
+            "name": "__cf_ob",
+            "value": "session_val",
+            "domain": "www.pixiv.net",
+            "expires": -1,
+            "sameSite": "None",
+        },
+    ]
+
+    assert is_pixiv_cookie(cookies[0]) is True
+    assert is_pixiv_cookie(cookies[2]) is False
+    assert is_cookie_expired(cookies[1], now=now) is True
+    assert is_cookie_expired(cookies[3], now=now) is False
+
+    valid = filter_valid_cookies(cookies, now=now)
+    assert [c["name"] for c in valid] == ["PHPSESSID", "__cf_ob"]
+
+    sanitized = sanitize_browser_cookies(cookies, now=now)
+    assert "extraCdpKey" not in sanitized[0]
+    assert has_session_cookie(sanitized, now=now) is True
+    assert to_cookie_header(sanitized, now=now) == "PHPSESSID=abc_123; __cf_ob=session_val"
+
+    pw_cookies = to_playwright_cookies(sanitized, now=now)
+    assert pw_cookies[0]["expires"] == int(now + 3600)
+    assert "expires" not in pw_cookies[1]
+
+
+def test_config_store_loads_legacy_schema_and_round_trips(tmp_path: Path):
+    cfg_path = tmp_path / "pixiv_config.json"
+    legacy = {
+        "url": "https://www.pixiv.net/artworks/149312528",
+        "expand_selector": "css:button.foo",
+        "pic_selector": "css:a.bar",
+        "title_selector": "css:h1.baz",
+        "thread_count": 8,
+        "cookies_saved_at": "2026-09-08 01:36:25",
+        "cookies": [{"name": "PHPSESSID", "value": "tok", "domain": ".pixiv.net"}],
+        "custom_extra": {"keep": True},
+    }
+    cfg_path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    store = ConfigStore(config_path=cfg_path, base_dir=tmp_path)
+    loaded = store.load()
+    assert loaded.url == legacy["url"]
+    assert loaded.selectors == SelectorConfig(
+        expand="css:button.foo",
+        pic="css:a.bar",
+        title="css:h1.baz",
+    )
+    assert loaded.thread_count == 8
+    assert loaded.download_dir == "download"
+    assert loaded.extra == {"custom_extra": {"keep": True}}
+
+    store.save(loaded)
+    raw_saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert raw_saved["expand_selector"] == "css:button.foo"
+    assert raw_saved["custom_extra"] == {"keep": True}
+
+
+def test_config_store_handles_corrupt_json_and_cookie_updates(tmp_path: Path):
+    cfg_path = tmp_path / "pixiv_config.json"
+    cfg_path.write_text("{corrupt", encoding="utf-8")
+
+    store = ConfigStore(config_path=cfg_path, base_dir=tmp_path)
+    default_cfg = store.load()
+    assert default_cfg == AppConfig()
+
+    updated = store.update_cookies(
+        [{"name": "PHPSESSID", "value": "xyz", "domain": ".pixiv.net"}],
+        saved_at="2026-12-08 02:00:00",
+    )
+    assert len(updated.cookies) == 1
+    assert updated.cookies_saved_at == "2026-12-08 02:00:00"
+
+    cleared = store.clear_cookies()
+    assert cleared.cookies == []
+    assert cleared.cookies_saved_at == ""

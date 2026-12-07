@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "easypixiv"
+version = "3.0.0"
+description = "Pixiv artwork batch downloader with API-first fetching, browser fallback, PySide6 GUI, and CLI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+authors = [
+    { name = "This_is_YL" },
+    { name = "LeakedYilo" },
+]
+dependencies = [
+    "PySide6>=6.6",
+    "DrissionPage>=4.1",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+selector = [
+    "playwright>=1.40",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+easypixiv = "easypixiv.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
