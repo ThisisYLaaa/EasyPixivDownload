@@ -14,19 +14,6 @@ _WINDOWS_RESERVED_NAMES = {
     *{f"LPT{i}" for i in range(1, 10)},
 }
 
-_EXCLUDED_IMAGE_SEGMENTS = (
-    "/user-profile/",
-    "/novel-cover/",
-    "/background/",
-    "s.pximg.net",
-)
-
-_SIZE_SUFFIX_RE = re.compile(
-    r"_(?:master1200|master|square1200|custom1200|standard_square0|square0|thumb\w*|mobile)"
-    r"(?=\.(?:jpe?g|png|gif|webp)$)",
-    flags=re.IGNORECASE,
-)
-
 
 def extract_artwork_id(text: str) -> str | None:
     """Extract a numeric Pixiv artwork ID from a URL or bare ID string."""
@@ -67,64 +54,6 @@ def parse_artwork_inputs(raw_text: str) -> list[str]:
             seen.add(normalized)
             urls.append(normalized)
     return urls
-
-
-def is_artwork_image_url(url: str) -> bool:
-    """Return True if URL looks like an i.pximg.net artwork image (not avatar/bg)."""
-    if not url or "i.pximg.net" not in url:
-        return False
-    lowered = url.lower()
-    return not any(seg in lowered for seg in _EXCLUDED_IMAGE_SEGMENTS)
-
-
-def to_original_image_url(url: str) -> str:
-    """Convert a Pixiv master/thumbnail URL into an ``img-original`` URL."""
-    if not url or "i.pximg.net" not in url:
-        return url
-    if "/img-original/" in url:
-        return url
-    match = re.search(
-        r"^(https?://i\.pximg\.net/)(?:c/[^/]+/)?img-master/(img/.+)$",
-        url,
-    )
-    if not match:
-        return url
-    prefix, tail = match.group(1), match.group(2)
-    cleaned_tail = _SIZE_SUFFIX_RE.sub("", tail, count=1)
-    return f"{prefix}img-original/{cleaned_tail}"
-
-
-def organize_original_urls(
-    raw_urls: list[str],
-    artwork_id: str | None = None,
-) -> list[str]:
-    """Filter, convert to original URLs, deduplicate, and sort by page index."""
-    candidates = [u for u in raw_urls if isinstance(u, str) and is_artwork_image_url(u)]
-    if artwork_id:
-        matching = [
-            u for u in candidates
-            if re.search(rf"/{re.escape(artwork_id)}(?:_p\d+|_|\.)", u)
-        ]
-        if matching:
-            candidates = matching
-
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw_url in candidates:
-        orig = to_original_image_url(raw_url)
-        if not orig or orig in seen:
-            continue
-        seen.add(orig)
-        out.append(orig)
-
-    def _page_sort_key(item: str) -> tuple[int, int, str]:
-        page_match = re.search(r"_p(\d+)(?=\.[^./?]+(?:$|\?)|$)", item)
-        if page_match:
-            return (0, int(page_match.group(1)), item)
-        return (1, 0, item)
-
-    out.sort(key=_page_sort_key)
-    return out
 
 
 def clean_title(text: str) -> str:

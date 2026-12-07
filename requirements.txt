@@ -1,6 +1,3 @@
 PySide6>=6.6
 DrissionPage>=4.1
 requests>=2.31
-
-# Optional: only required for the fallback visual element selector
-# playwright>=1.40

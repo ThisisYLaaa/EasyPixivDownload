@@ -1,4 +1,4 @@
-"""Qt worker threads and signals for non-blocking downloads, login, and selector."""
+"""Qt worker threads and signals for non-blocking downloads and login."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ from PySide6.QtCore import QObject, Signal
 
 from easypixiv.config import ConfigStore
 from easypixiv.downloader import DownloadService
-from easypixiv.models import DownloadResult, SelectorConfig
-from easypixiv.selector import ElementSelector
+from easypixiv.models import DownloadResult
 
 
 class TaskSignals(QObject):
@@ -31,13 +30,11 @@ class DownloadWorker(QObject):
     def __init__(
         self,
         targets: list[str],
-        selectors: SelectorConfig,
         config_store: ConfigStore,
         signals: TaskSignals,
     ) -> None:
         super().__init__()
         self.targets = targets
-        self.selectors = selectors
         self.config_store = config_store
         self.signals = signals
         self.cancel_event = threading.Event()
@@ -68,7 +65,6 @@ class DownloadWorker(QObject):
                     self.signals.log.emit(f"--- [{idx}/{total_targets}] {target} ---")
                 result = service.download_one(
                     url_or_id=target,
-                    selectors=self.selectors,
                     on_log=self.signals.log.emit,
                     on_progress=self.signals.progress.emit,
                     prompt_login=self._prompt_login,
@@ -116,29 +112,5 @@ class LoginWorker(QObject):
             self.signals.finished.emit(cookies)
         except Exception as exc:
             self.signals.error.emit(str(exc))
-        finally:
-            self.done.emit()
-
-
-class SelectorWorker(QObject):
-    """Playwright visual element picker worker."""
-
-    finished = Signal(dict)
-    error = Signal(str)
-    done = Signal()
-
-    def __init__(self, url: str, config_store: ConfigStore) -> None:
-        super().__init__()
-        self.url = url
-        self.config_store = config_store
-
-    def run(self) -> None:
-        try:
-            cfg = self.config_store.load()
-            selector = ElementSelector(self.url, cookies=cfg.cookies)
-            result = selector.select_element()
-            self.finished.emit(result)
-        except Exception as exc:
-            self.error.emit(str(exc))
         finally:
             self.done.emit()

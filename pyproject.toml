@@ -20,9 +20,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-selector = [
-    "playwright>=1.40",
-]
 dev = [
     "pytest>=8.0",
 ]

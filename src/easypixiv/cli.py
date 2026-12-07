@@ -55,6 +55,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers.add_parser("login", help="打开浏览器登录 Pixiv 并保存 Cookie 到配置文件")
+
+    set_cookie_parser = subparsers.add_parser(
+        "set-cookie",
+        help="直接保存 PHPSESSID 到本地配置（无需启动浏览器）",
+    )
+    set_cookie_parser.add_argument(
+        "phpsessid",
+        help="Pixiv 的 PHPSESSID 值（或 PHPSESSID=... 字符串）",
+    )
+
     subparsers.add_parser("clear-cookies", help="清除本地配置文件中保存的 Pixiv 登录 Cookie")
 
     return parser
@@ -110,6 +120,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "login":
         service = DownloadService(config_store=ConfigStore())
         service.run_login(prompt_login=_cli_prompt_login, on_log=print)
+        return 0
+
+    if args.command == "set-cookie":
+        store = ConfigStore()
+        try:
+            store.set_phpsessid(args.phpsessid)
+        except ValueError as exc:
+            print(f"错误: {exc}")
+            return 1
+        print(f"已保存 PHPSESSID 到 {store.config_path}。")
         return 0
 
     if args.command == "clear-cookies":

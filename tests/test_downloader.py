@@ -40,7 +40,7 @@ class _MockHttpSession:
         pass
 
 
-def test_image_downloader_skips_retries_and_extension_fallback(tmp_path: Path):
+def test_image_downloader_skips_and_retries(tmp_path: Path):
     save_dir = tmp_path / "Art Title"
     save_dir.mkdir(parents=True)
     existing = save_dir / "123_p0.jpg"
@@ -50,16 +50,10 @@ def test_image_downloader_skips_retries_and_extension_fallback(tmp_path: Path):
 
     def handler(url: str):
         attempts[url] = attempts.get(url, 0) + 1
-        if url.endswith("123_p1.jpg"):
-            # Transient 500 on first try, then succeeds on retry
+        if url.endswith("123_p1.png"):
             if attempts[url] == 1:
                 return _MockStreamResponse(500)
             return _MockStreamResponse(200, [b"page1-bytes"])
-        if url.endswith("123_p2.jpg"):
-            # Heuristic .jpg 404 -> falls back to .png
-            return _MockStreamResponse(404)
-        if url.endswith("123_p2.png"):
-            return _MockStreamResponse(200, [b"page2-png"])
         return _MockStreamResponse(404)
 
     downloader = ImageDownloader(
@@ -71,11 +65,9 @@ def test_image_downloader_skips_retries_and_extension_fallback(tmp_path: Path):
         title="Art Title",
         image_urls=[
             "https://i.pximg.net/img-original/img/123_p0.jpg",
-            "https://i.pximg.net/img-original/img/123_p1.jpg",
-            "https://i.pximg.net/img-original/img/123_p2.jpg",
+            "https://i.pximg.net/img-original/img/123_p1.png",
         ],
-        source="dom",
-        allow_ext_fallback=True,
+        source="api",
     )
 
     result = downloader.download_artwork(
@@ -85,12 +77,11 @@ def test_image_downloader_skips_retries_and_extension_fallback(tmp_path: Path):
         thread_count=2,
     )
 
-    assert result.total == 3
+    assert result.total == 2
     assert result.skipped == 1
-    assert result.downloaded == 2
+    assert result.downloaded == 1
     assert result.failed == 0
-    assert (save_dir / "123_p1.jpg").read_bytes() == b"page1-bytes"
-    assert (save_dir / "123_p2.png").read_bytes() == b"page2-png"
+    assert (save_dir / "123_p1.png").read_bytes() == b"page1-bytes"
     assert not list(save_dir.glob("*.part"))
 
 
@@ -113,7 +104,6 @@ def test_image_downloader_reports_partial_failures(tmp_path: Path):
             "https://i.pximg.net/img-original/img/99_p1.jpg",
         ],
         source="api",
-        allow_ext_fallback=False,
     )
 
     result = downloader.download_artwork(artwork, tmp_path, cookies=[], thread_count=2)
@@ -157,7 +147,7 @@ def test_download_service_prefers_api_without_opening_browser(tmp_path: Path):
     assert opened_dirs == [tmp_path / "download" / "Fast API Art"]
 
 
-def test_download_service_falls_back_to_browser_login_and_dom(tmp_path: Path):
+def test_download_service_falls_back_to_browser_login_and_page_api(tmp_path: Path):
     store = ConfigStore(config_path=tmp_path / "pixiv_config.json", base_dir=tmp_path)
 
     class _FakeApiMiss:
@@ -189,15 +179,13 @@ def test_download_service_falls_back_to_browser_login_and_dom(tmp_path: Path):
             return []
 
         def fetch_artwork_via_page_api(self, artwork_id: str):
-            return None
-
-        def collect_via_dom(self, artwork_id: str):
+            if not self.logged_in:
+                return None
             return ArtworkInfo(
                 artwork_id=artwork_id,
-                title="DOM Art",
+                title="Browser API Art",
                 image_urls=["https://i.pximg.net/img-original/img/888_p0.jpg"],
-                source="dom",
-                allow_ext_fallback=True,
+                source="browser_api",
             )
 
     browser = _FakeBrowser()
@@ -208,7 +196,7 @@ def test_download_service_falls_back_to_browser_login_and_dom(tmp_path: Path):
         browser.logged_in = True
 
     downloader = ImageDownloader(
-        session_factory=lambda: _MockHttpSession(lambda _u: _MockStreamResponse(200, [b"dom"])),  # type: ignore[arg-type]
+        session_factory=lambda: _MockHttpSession(lambda _u: _MockStreamResponse(200, [b"ok"])),  # type: ignore[arg-type]
     )
     service = DownloadService(
         config_store=store,

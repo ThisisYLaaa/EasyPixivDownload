@@ -27,6 +27,9 @@ def test_main_window_smoke_load_save_and_close(tmp_path: Path):
     win = MainWindow(config_store=store)
     try:
         assert "已登录" in win.login_state_label.text()
+        assert not hasattr(win, "selector_group")
+        assert hasattr(win, "phpsessid_btn")
+
         win.url_edit.setPlainText("149312528")
         win.thread_spin.setValue(7)
         win.open_finish_check.setChecked(False)
@@ -40,6 +43,10 @@ def test_main_window_smoke_load_save_and_close(tmp_path: Path):
         win.clear_cookies()
         assert store.load().cookies == []
         assert "未保存有效登录态" in win.login_state_label.text()
+
+        store.set_phpsessid("manual_cookie_val", saved_at="2026-12-08 02:10:00")
+        win.refresh_login_state_label()
+        assert "已登录" in win.login_state_label.text()
     finally:
         win.close()
         win.deleteLater()

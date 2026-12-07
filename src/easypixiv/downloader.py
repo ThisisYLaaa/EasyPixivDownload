@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -19,7 +18,7 @@ from easypixiv.api import DEFAULT_USER_AGENT, PixivApiClient
 from easypixiv.browser import PIXIV_LOGIN_URL, PixivBrowser
 from easypixiv.config import ConfigStore, clamp_thread_count
 from easypixiv.cookies import filter_valid_cookies, has_session_cookie, to_cookie_header
-from easypixiv.models import ArtworkInfo, DownloadItemResult, DownloadResult, SelectorConfig
+from easypixiv.models import AppConfig, ArtworkInfo, DownloadItemResult, DownloadResult
 from easypixiv.parser import extract_artwork_id, normalize_artwork_url, safe_dir_name, safe_filename_from_url
 
 LogCallback = Callable[[str], None]
@@ -27,7 +26,6 @@ ProgressCallback = Callable[[int, int], None]
 PromptLoginCallback = Callable[[str], None]
 
 _CHUNK_SIZE = 64 * 1024
-_ALT_EXTENSIONS = (".png", ".jpg", ".gif", ".webp")
 
 
 def open_directory(path: Path) -> None:
@@ -42,20 +40,6 @@ def open_directory(path: Path) -> None:
             subprocess.Popen(["xdg-open", target])
     except Exception:
         pass
-
-
-def _candidate_urls(url: str, allow_ext_fallback: bool) -> list[str]:
-    if not allow_ext_fallback:
-        return [url]
-    match = re.match(r"^(.*?)(\.(?:jpe?g|png|gif|webp))(\?.*)?$", url, flags=re.IGNORECASE)
-    if not match:
-        return [url]
-    stem, ext, query = match.group(1), match.group(2).lower(), match.group(3) or ""
-    candidates = [url]
-    for alt in _ALT_EXTENSIONS:
-        if alt != ext:
-            candidates.append(f"{stem}{alt}{query}")
-    return candidates
 
 
 class ImageDownloader:
@@ -96,86 +80,71 @@ class ImageDownloader:
         url: str,
         save_dir: Path,
         index: int,
-        allow_ext_fallback: bool,
         cancel_event: threading.Event,
     ) -> DownloadItemResult:
         if cancel_event.is_set():
             return DownloadItemResult(url=url, path=None, status="cancelled")
 
-        candidates = _candidate_urls(url, allow_ext_fallback)
+        target_path = save_dir / safe_filename_from_url(url, index=index)
+        if target_path.is_file() and target_path.stat().st_size > 0:
+            return DownloadItemResult(url=url, path=target_path, status="skipped")
 
-        # Skip immediately if any candidate target filename already exists and is non-empty.
-        for candidate in candidates:
-            existing_path = save_dir / safe_filename_from_url(candidate, index=index)
-            if existing_path.is_file() and existing_path.stat().st_size > 0:
-                return DownloadItemResult(url=candidate, path=existing_path, status="skipped")
-
+        part_path = save_dir / f".{target_path.name}.part"
         last_error = "下载失败"
-        for candidate in candidates:
-            target_path = save_dir / safe_filename_from_url(candidate, index=index)
-            part_path = save_dir / f".{target_path.name}.part"
 
-            for attempt in range(self.max_retries):
-                if cancel_event.is_set():
-                    part_path.unlink(missing_ok=True)
-                    return DownloadItemResult(url=candidate, path=None, status="cancelled")
-                try:
-                    resp = session.get(candidate, stream=True, timeout=self.timeout)
-                    status_code = getattr(resp, "status_code", 200)
-                    if status_code == 404:
-                        close_fn = getattr(resp, "close", None)
-                        if callable(close_fn):
-                            close_fn()
-                        last_error = f"HTTP 404 ({candidate})"
-                        break  # Try next extension candidate if any
-                    if status_code == 429 or status_code >= 500:
-                        close_fn = getattr(resp, "close", None)
-                        if callable(close_fn):
-                            close_fn()
-                        last_error = f"HTTP {status_code}"
-                        if attempt + 1 < self.max_retries:
-                            if cancel_event.wait(self.retry_backoff * (attempt + 1)):
-                                return DownloadItemResult(url=candidate, path=None, status="cancelled")
-                            continue
-                        break
-                    if status_code >= 400:
-                        close_fn = getattr(resp, "close", None)
-                        if callable(close_fn):
-                            close_fn()
-                        return DownloadItemResult(
-                            url=candidate,
-                            path=None,
-                            status="failed",
-                            error=f"HTTP {status_code}",
-                        )
-
-                    try:
-                        with open(part_path, "wb") as fh:
-                            for chunk in resp.iter_content(chunk_size=_CHUNK_SIZE):
-                                if cancel_event.is_set():
-                                    fh.close()
-                                    part_path.unlink(missing_ok=True)
-                                    return DownloadItemResult(
-                                        url=candidate, path=None, status="cancelled"
-                                    )
-                                if chunk:
-                                    fh.write(chunk)
-                    finally:
-                        close_fn = getattr(resp, "close", None)
-                        if callable(close_fn):
-                            close_fn()
-
-                    os.replace(part_path, target_path)
-                    return DownloadItemResult(url=candidate, path=target_path, status="downloaded")
-
-                except Exception as exc:
-                    part_path.unlink(missing_ok=True)
-                    last_error = str(exc)
+        for attempt in range(self.max_retries):
+            if cancel_event.is_set():
+                part_path.unlink(missing_ok=True)
+                return DownloadItemResult(url=url, path=None, status="cancelled")
+            try:
+                resp = session.get(url, stream=True, timeout=self.timeout)
+                status_code = getattr(resp, "status_code", 200)
+                if status_code == 429 or status_code >= 500:
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    last_error = f"HTTP {status_code}"
                     if attempt + 1 < self.max_retries:
                         if cancel_event.wait(self.retry_backoff * (attempt + 1)):
-                            return DownloadItemResult(url=candidate, path=None, status="cancelled")
+                            return DownloadItemResult(url=url, path=None, status="cancelled")
                         continue
                     break
+                if status_code >= 400:
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    return DownloadItemResult(
+                        url=url,
+                        path=None,
+                        status="failed",
+                        error=f"HTTP {status_code}",
+                    )
+
+                try:
+                    with open(part_path, "wb") as fh:
+                        for chunk in resp.iter_content(chunk_size=_CHUNK_SIZE):
+                            if cancel_event.is_set():
+                                fh.close()
+                                part_path.unlink(missing_ok=True)
+                                return DownloadItemResult(url=url, path=None, status="cancelled")
+                            if chunk:
+                                fh.write(chunk)
+                finally:
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+
+                os.replace(part_path, target_path)
+                return DownloadItemResult(url=url, path=target_path, status="downloaded")
+
+            except Exception as exc:
+                part_path.unlink(missing_ok=True)
+                last_error = str(exc)
+                if attempt + 1 < self.max_retries:
+                    if cancel_event.wait(self.retry_backoff * (attempt + 1)):
+                        return DownloadItemResult(url=url, path=None, status="cancelled")
+                    continue
+                break
 
         return DownloadItemResult(url=url, path=None, status="failed", error=last_error)
 
@@ -217,7 +186,6 @@ class ImageDownloader:
                         url,
                         save_dir,
                         idx,
-                        artwork.allow_ext_fallback,
                         cancel,
                     ): url
                     for idx, url in enumerate(artwork.image_urls)
@@ -268,7 +236,7 @@ class ImageDownloader:
 
 
 class DownloadService:
-    """High-level coordinator for login persistence and multi-tier artwork fetching."""
+    """Coordinator for pure HTTP API fetching and browser login/Cloudflare fallback."""
 
     def __init__(
         self,
@@ -316,7 +284,6 @@ class DownloadService:
     def download_one(
         self,
         url_or_id: str,
-        selectors: SelectorConfig | None = None,
         on_log: LogCallback | None = None,
         on_progress: ProgressCallback | None = None,
         prompt_login: PromptLoginCallback | None = None,
@@ -325,7 +292,7 @@ class DownloadService:
         thread_count: int | None = None,
         open_folder_on_finish: bool | None = None,
     ) -> DownloadResult:
-        """Resolve an artwork via API-first + browser fallbacks, then download it."""
+        """Resolve an artwork via pure HTTP API first, falling back to browser API if needed."""
         cancel = cancel_event or threading.Event()
         artwork_id = extract_artwork_id(url_or_id)
         canonical_url = normalize_artwork_url(url_or_id)
@@ -333,12 +300,10 @@ class DownloadService:
             raise ValueError(f"无效的 Pixiv 作品 URL 或 ID: {url_or_id!r}")
 
         cfg = self.config_store.load()
-        active_selectors = selectors if selectors is not None else cfg.selectors
         valid_cookies = filter_valid_cookies(cfg.cookies)
-
         artwork: ArtworkInfo | None = None
 
-        # Tier 1: Direct Pixiv AJAX API with saved cookies (no browser needed).
+        # Tier 1: Pure HTTP AJAX API with stored cookies (no browser needed).
         if valid_cookies and not cancel.is_set():
             if on_log:
                 on_log(f"⚡ 尝试免浏览器直连 Pixiv 接口解析作品 {artwork_id}…")
@@ -350,10 +315,10 @@ class DownloadService:
             if artwork and on_log:
                 on_log(f"📄 官方接口解析成功：{artwork.title}（{len(artwork.image_urls)} 个文件）")
 
-        # Tier 2: Browser fallback (in-page fetch -> interactive login -> DOM -> selectors).
+        # Tier 2: Browser login / Cloudflare-safe in-page AJAX fallback.
         if artwork is None and not cancel.is_set():
             if on_log:
-                on_log(f"🌐 启动浏览器回退解析作品: {canonical_url}")
+                on_log(f"🌐 接口直连未取到数据，启动浏览器辅助获取: {canonical_url}")
             with self.browser_factory() as browser:
                 restored = browser.restore_cookies(cfg.cookies)
                 if restored and on_log:
@@ -391,16 +356,6 @@ class DownloadService:
                                 on_log(f"💾 已更新 {len(refreshed)} 条登录 Cookie")
                         artwork = browser.fetch_artwork_via_page_api(artwork_id)
 
-                if artwork is None:
-                    if on_log:
-                        on_log("🔍 尝试通过页面 DOM 自动识别图片链接…")
-                    artwork = browser.collect_via_dom(artwork_id)
-
-                if artwork is None and active_selectors.has_download_selectors:
-                    if on_log:
-                        on_log("🧩 DOM 识别为空，尝试使用配置的 CSS 选择器兜底…")
-                    artwork = browser.collect_via_selectors(artwork_id, active_selectors)
-
                 if artwork is not None:
                     refreshed = browser.collect_cookies()
                     if refreshed:
@@ -423,17 +378,13 @@ class DownloadService:
             raise RuntimeError(
                 f"未能获取作品 {artwork_id} 的图片链接。\n"
                 "可能原因：\n"
-                "1) 未登录或登录态已过期（请先登录 Pixiv，R18 作品需在账号设置中开启浏览权限）；\n"
+                "1) 未登录或 PHPSESSID 已失效（可点击“登录 Pixiv”或手动填入 PHPSESSID，R18 作品需在账号设置开启浏览权限）；\n"
                 "2) 作品已被删除、设为不公开或仅限关注者查看；\n"
                 "3) 网络连接异常。"
             )
 
-        save_root = (
-            self.config_store.resolve_download_dir(
-                type(cfg)(
-                    download_dir=download_dir if download_dir is not None else cfg.download_dir
-                )
-            )
+        save_root = self.config_store.resolve_download_dir(
+            AppConfig(download_dir=download_dir if download_dir is not None else cfg.download_dir)
         )
         effective_threads = thread_count if thread_count is not None else cfg.thread_count
         effective_open = (
@@ -441,6 +392,7 @@ class DownloadService:
             if open_folder_on_finish is not None
             else cfg.open_folder_on_finish
         )
+
         result = self.image_downloader.download_artwork(
             artwork=artwork,
             save_root=save_root,

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from easypixiv.models import AppConfig, SelectorConfig
+from easypixiv.models import AppConfig
 
 DEFAULT_CONFIG_FILENAME = "pixiv_config.json"
 MIN_THREADS = 1
@@ -17,14 +17,17 @@ MAX_THREADS = 16
 
 _KNOWN_KEYS = {
     "url",
-    "expand_selector",
-    "pic_selector",
-    "title_selector",
     "thread_count",
     "download_dir",
     "open_folder_on_finish",
     "cookies_saved_at",
     "cookies",
+}
+
+_IGNORED_LEGACY_KEYS = {
+    "expand_selector",
+    "pic_selector",
+    "title_selector",
 }
 
 
@@ -46,7 +49,7 @@ def clamp_thread_count(value: Any, default: int = 5) -> int:
 
 
 class ConfigStore:
-    """Load and atomically persist ``pixiv_config.json`` with legacy compatibility."""
+    """Load and atomically persist ``pixiv_config.json``."""
 
     def __init__(
         self,
@@ -75,18 +78,13 @@ class ConfigStore:
         cookies_raw = raw.get("cookies")
         cookies = [c for c in cookies_raw if isinstance(c, dict)] if isinstance(cookies_raw, list) else []
 
-        selectors = SelectorConfig(
-            expand=str(raw.get("expand_selector") or "").strip(),
-            pic=str(raw.get("pic_selector") or "").strip(),
-            title=str(raw.get("title_selector") or "").strip(),
-        )
         download_dir = str(raw.get("download_dir") or "download").strip() or "download"
         open_folder = raw.get("open_folder_on_finish")
-        extra = {k: v for k, v in raw.items() if k not in _KNOWN_KEYS}
+        ignored = _KNOWN_KEYS | _IGNORED_LEGACY_KEYS
+        extra = {k: v for k, v in raw.items() if k not in ignored}
 
         return AppConfig(
             url=str(raw.get("url") or "").strip(),
-            selectors=selectors,
             thread_count=clamp_thread_count(raw.get("thread_count"), default=5),
             download_dir=download_dir,
             open_folder_on_finish=True if open_folder is None else bool(open_folder),
@@ -96,14 +94,11 @@ class ConfigStore:
         )
 
     def save(self, config: AppConfig) -> None:
-        """Atomically write ``AppConfig`` back using the legacy-compatible flat schema."""
+        """Atomically write ``AppConfig`` back to ``pixiv_config.json``."""
         payload: dict[str, Any] = dict(config.extra)
         payload.update(
             {
                 "url": config.url,
-                "expand_selector": config.selectors.expand,
-                "pic_selector": config.selectors.pic,
-                "title_selector": config.selectors.title,
                 "thread_count": clamp_thread_count(config.thread_count),
                 "download_dir": config.download_dir or "download",
                 "open_folder_on_finish": bool(config.open_folder_on_finish),
@@ -138,6 +133,36 @@ class ConfigStore:
         """Update stored cookies and timestamp while preserving other settings."""
         config = self.load()
         config.cookies = list(cookies)
+        config.cookies_saved_at = saved_at or time.strftime("%Y-%m-%d %H:%M:%S")
+        self.save(config)
+        return config
+
+    def set_phpsessid(self, phpsessid: str, saved_at: str | None = None) -> AppConfig:
+        """Set or replace the ``PHPSESSID`` cookie from manual user input."""
+        value = (phpsessid or "").strip()
+        if value.upper().startswith("PHPSESSID="):
+            value = value.split("=", 1)[1].strip()
+        value = value.rstrip(";").strip()
+        if not value:
+            raise ValueError("PHPSESSID 不能为空。")
+
+        config = self.load()
+        remaining = [
+            c for c in config.cookies
+            if not (isinstance(c, dict) and c.get("name") == "PHPSESSID")
+        ]
+        remaining.append(
+            {
+                "name": "PHPSESSID",
+                "value": value,
+                "domain": ".pixiv.net",
+                "path": "/",
+                "expires": -1,
+                "httpOnly": True,
+                "secure": True,
+            }
+        )
+        config.cookies = remaining
         config.cookies_saved_at = saved_at or time.strftime("%Y-%m-%d %H:%M:%S")
         self.save(config)
         return config

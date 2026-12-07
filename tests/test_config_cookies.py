@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from easypixiv.config import ConfigStore
 from easypixiv.cookies import (
     filter_valid_cookies,
@@ -15,7 +17,7 @@ from easypixiv.cookies import (
     to_cookie_header,
     to_playwright_cookies,
 )
-from easypixiv.models import AppConfig, SelectorConfig
+from easypixiv.models import AppConfig
 
 
 def test_cookie_helpers_filter_and_format():
@@ -71,7 +73,7 @@ def test_cookie_helpers_filter_and_format():
     assert "expires" not in pw_cookies[1]
 
 
-def test_config_store_loads_legacy_schema_and_round_trips(tmp_path: Path):
+def test_config_store_loads_legacy_schema_omits_selectors_and_preserves_extra(tmp_path: Path):
     cfg_path = tmp_path / "pixiv_config.json"
     legacy = {
         "url": "https://www.pixiv.net/artworks/149312528",
@@ -88,35 +90,36 @@ def test_config_store_loads_legacy_schema_and_round_trips(tmp_path: Path):
     store = ConfigStore(config_path=cfg_path, base_dir=tmp_path)
     loaded = store.load()
     assert loaded.url == legacy["url"]
-    assert loaded.selectors == SelectorConfig(
-        expand="css:button.foo",
-        pic="css:a.bar",
-        title="css:h1.baz",
-    )
     assert loaded.thread_count == 8
     assert loaded.download_dir == "download"
     assert loaded.extra == {"custom_extra": {"keep": True}}
 
     store.save(loaded)
     raw_saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert raw_saved["expand_selector"] == "css:button.foo"
+    assert "expand_selector" not in raw_saved
+    assert "pic_selector" not in raw_saved
+    assert "title_selector" not in raw_saved
     assert raw_saved["custom_extra"] == {"keep": True}
 
 
-def test_config_store_handles_corrupt_json_and_cookie_updates(tmp_path: Path):
+def test_config_store_set_phpsessid_and_corrupt_json(tmp_path: Path):
     cfg_path = tmp_path / "pixiv_config.json"
     cfg_path.write_text("{corrupt", encoding="utf-8")
 
     store = ConfigStore(config_path=cfg_path, base_dir=tmp_path)
-    default_cfg = store.load()
-    assert default_cfg == AppConfig()
+    assert store.load() == AppConfig()
 
-    updated = store.update_cookies(
-        [{"name": "PHPSESSID", "value": "xyz", "domain": ".pixiv.net"}],
-        saved_at="2026-12-08 02:00:00",
-    )
-    assert len(updated.cookies) == 1
-    assert updated.cookies_saved_at == "2026-12-08 02:00:00"
+    updated = store.set_phpsessid("PHPSESSID=84219031_secret;", saved_at="2026-12-08 02:10:00")
+    assert has_session_cookie(updated.cookies) is True
+    assert updated.cookies[0]["value"] == "84219031_secret"
+    assert updated.cookies_saved_at == "2026-12-08 02:10:00"
+
+    replaced = store.set_phpsessid("new_token_value", saved_at="2026-12-08 02:11:00")
+    assert len(replaced.cookies) == 1
+    assert replaced.cookies[0]["value"] == "new_token_value"
+
+    with pytest.raises(ValueError):
+        store.set_phpsessid("   ")
 
     cleared = store.clear_cookies()
     assert cleared.cookies == []

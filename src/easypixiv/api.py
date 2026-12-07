@@ -22,7 +22,7 @@ def parse_illust_payload(
     info_json: dict[str, Any] | None,
     pages_json: dict[str, Any] | None = None,
     ugoira_json: dict[str, Any] | None = None,
-    source: Literal["api", "browser_api", "dom", "selector", "ugoira"] = "api",
+    source: Literal["api", "browser_api", "ugoira"] = "api",
 ) -> ArtworkInfo | None:
     """Parse Pixiv ``/ajax/illust/{id}`` (+ optional pages/ugoira) into ``ArtworkInfo``."""
     if not isinstance(info_json, dict) or info_json.get("error"):
@@ -44,7 +44,6 @@ def parse_illust_payload(
                     title=title,
                     image_urls=[ugoira_url],
                     source="ugoira",
-                    allow_ext_fallback=False,
                     is_ugoira=True,
                 )
 
@@ -78,7 +77,6 @@ def parse_illust_payload(
         title=title,
         image_urls=urls,
         source=source,
-        allow_ext_fallback=False,
         is_ugoira=False,
     )
 
